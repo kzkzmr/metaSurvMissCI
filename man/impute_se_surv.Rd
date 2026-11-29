@@ -2,7 +2,7 @@
 % Please edit documentation in R/impute_se_surv.R
 \name{impute_se_surv}
 \alias{impute_se_surv}
-\title{Impute Missing precision information for meta analysis of survival rates}
+\title{Impute missing precision information for meta-analysis of survival rates}
 \usage{
 impute_se_surv(
   data,
@@ -16,113 +16,179 @@ impute_se_surv(
   method = "log-log",
   methodvar = NULL,
   symmety_lim = 0.1,
-  percent_scale = FALSE
+  percent_scale = FALSE,
+  nt_method = "borrow",
+  boundary_method = "pseudo_event",
+  fixed_surv = 0.99,
+  cc = 0.5,
+  borrow_fallback = "none",
+  warn = TRUE
 )
 }
 \arguments{
-\item{data}{a data frame that may include \code{St}, \code{LCL},
-\code{UCL}, \code{n}, \code{nt}, \code{ne}, \code{p}, and \code{methodvar}.
-If \code{LCL} and \code{UCL} are missing, at least one of \code{nt},
-\code{ne}, or \code{p} must be provided. Among them, \code{nt} should be
-provided.}
+\item{data}{A data frame with one row per study at the same evaluation time.
+The columns named by \code{St}, \code{LCL}, \code{UCL}, and \code{n}
+must be present. Use \code{NA} for unavailable values.}
 
-\item{St}{a character value for name of t year survival rate variable
-included in \code{data}.}
+\item{St}{Name of the column containing Kaplan--Meier survival estimates
+at the evaluation time.}
 
-\item{LCL}{a character value for name of lower confidence limit for
-survival rate variable included in \code{data}.}
+\item{LCL}{Name of the column containing the lower limits of the reported
+95\% confidence intervals (CIs).}
 
-\item{UCL}{a character value for name of upper confidence limit for
-survival rate variable included in \code{data}.}
+\item{UCL}{Name of the column containing the upper limits of the reported
+95\% CIs.}
 
-\item{n}{a character value for name of sample size variable included in
-\code{data}.}
+\item{n}{Name of the column containing initial sample sizes.}
 
-\item{nt}{a character value for name of variable for risk set size at
-time point t included in \code{data}.}
+\item{nt}{Name of the column containing risk-set sizes at the evaluation
+time. The default is \code{NULL}.}
 
-\item{ne}{a character value for name of number of events variable included in
-\code{data}.}
+\item{ne}{Name of the column containing total event counts over follow-up.
+The default is \code{NULL}.}
 
-\item{p}{a character value for name of proportion of event occurrence
-included in \code{data}.}
+\item{p}{Name of the column containing overall event proportions over
+follow-up. The default is \code{NULL}. For studies without a reported
+proportion, the function uses \code{ne / n} when available.}
 
-\item{method}{a character value specifying the estimation method for
-confidence interval. Choose from "plain", "log", and "log-log".
-Default is "log-log".}
+\item{method}{Scale of the returned survival estimates and SEs. Choose
+\code{"plain"}, \code{"log"}, or \code{"log-log"} (default).}
 
-\item{methodvar}{a character value for name of variable specifying the
-estimation method for confidence interval for each row in \code{data}.
-This variable is a character variable which can take the values  "plain",
-"log", or "log-log". If there are studies for which CIs are not missing and
-the estimation method is known, it may be specified. Default is
-\code{NULL}.If not identified, one of the three estimation methods above is
-automatically selected based on the symmetry of the CI of the transformed
-measure.}
+\item{methodvar}{Name of a column giving the scale used to calculate the
+reported CI for each study. Valid values are \code{"plain"}, \code{"log"},
+and \code{"log-log"}. When a CI scale is unavailable, including when
+\code{methodvar = NULL} (default), it is identified from the symmetry of
+the CI on the candidate scales.}
 
-\item{symmety_lim}{a numeric value for the threshold for the symmetry of the
-confidence interval, defined as the absolute value of the ratio of the
-distances from both confidence limits to the point estimate minus 1,
-on the selected transformed scale. If the symmetry exceeds this threshold,
-the confidence interval estimation method is not considered to be “plain,”
-“log,” or “log-log” and is replaced with \code{NA}.
-The default is 0.1.}
+\item{symmety_lim}{Maximum accepted CI asymmetry when inferring its scale,
+measured as the absolute difference between 1 and the ratio of the two
+distances from the estimate to the confidence limits. The default is 0.1.}
 
-\item{percent_scale}{a logical value (TRUE or FALSE).
-If TRUE, St, LCL, UCL, and p are provided as percentages (0–100%).
-If FALSE, they are provided as proportions (0–1). The default is FALSE.}
+\item{percent_scale}{Logical. If \code{TRUE}, \code{St}, \code{LCL},
+\code{UCL}, and \code{p} are supplied as percentages (0--100).
+The default is \code{FALSE}, for proportions (0--1).}
+
+\item{nt_method}{Method for estimating a missing risk-set size when an SE
+cannot be obtained from the CI. \code{"borrow"} (default) uses a weighted
+mean of time-specific event proportions from other studies.
+\code{"pr"} uses the study's overall event proportion.}
+
+\item{boundary_method}{Method for handling a survival estimate of 1.
+\code{"pseudo_event"} (default) uses a fractional pseudo-event.
+\code{"fixed"} replaces the estimate with \code{fixed_surv}.}
+
+\item{fixed_surv}{Survival probability in (0, 1) used with
+\code{boundary_method = "fixed"}. The default is 0.99.}
+
+\item{cc}{Positive number of pseudo-events for
+\code{boundary_method = "pseudo_event"}. The default is 0.5.}
+
+\item{borrow_fallback}{Action when \code{nt_method = "borrow"} and no
+usable donors are available. \code{"none"} (default) leaves the SE
+missing. \code{"pr"} uses the study's overall event proportion if
+available.}
+
+\item{warn}{Logical. The default, \code{TRUE}, enables warnings about
+missing survival probabilities, observed empty risk sets, and boundary
+estimates.}
 }
 \value{
-a data frame with the following variables added to the input
-data frame (\code{data}). These variables are used in a meta analysis.
-Transformed scale is chosen with a \code{method} argument.
+The input data frame with the following additional variables.
+Rows with missing survival estimates or observed empty risk sets have
+missing analysis quantities.
 \describe{
-  \item{\code{tr_St}}{survival rate on the transformed scale.}
-  \item{\code{tr_SE}}{SE of survival rate on the transformed scale.}
-  \item{\code{prt}}{parameter used for imputation. For detail, see Maruo
-  et al. (submitting)}
-  \item{\code{imputed}}{1: imputed, 0: not imputed.}
+  \item{\code{tr_St}}{Survival rate on the scale selected by \code{method}.}
+  \item{\code{tr_SE}}{SE on the same scale.}
+  \item{\code{prt}}{Time-specific event proportion estimated for the study.}
+  \item{\code{imputed}}{\code{1} if SE imputation was attempted,
+    including when the SE remains missing, \code{0} if the SE was derived
+    from a CI, and \code{NA} for excluded rows.}
+  \item{\code{St_used}, \code{nt_used}}{Survival probability and risk-set
+    size after any correction or estimation.}
+  \item{\code{prt_source}, \code{nt_source}}{Sources of the information used
+    to estimate the time-specific event proportion and risk-set size.}
+  \item{\code{prt_borrow}, \code{borrow_weight_sum}}{Weighted donor mean
+    and sum of donor weights.}
+  \item{\code{n_borrow_source}, \code{n_borrow_source_nt},
+    \code{n_borrow_source_ci}}{Number of donors overall, from survival and
+    risk-set size, and from CIs, respectively. For included rows,
+    \code{n_borrow_source_ci} is 0 because every donor value is estimated
+    from survival and risk-set size.}
+  \item{\code{borrow_fallback}, \code{boundary_corrected}}{Indicators that
+    fallback to the overall event proportion was selected and that the
+    input survival probability was 0 or 1, respectively.}
 }
 }
 \description{
-\code{impute_se_surv} imputes missing precision information for meta analysis
- of survival rates based on the imputation method proposed by Maruo et al.
- (submitting) and calculates survival rates and their SEs on the transformed
- scale.
+\code{impute_se_surv} imputes missing standard errors (SEs) for
+meta-analysis of survival rates and returns the survival estimates and
+SEs on a common analysis scale. It extends the method of Maruo et al.
+(2025) with the two refinements of Maruo et al. (2026).
 }
 \details{
-In meta-analyses of survival rates, precision information (i.e.,
-confidence interval) may be missing in some studies. Excluding studies
-with missing precision information may reduce the precision and accuracy
-of survival rate estimators in meta-analyses significantly.
-This function imputes precision information using information commonly
-available from study literature, such as sample size, number of events,
-and risk set size at a time point of interest.
-It then returns a data frame with the variables necessary for meta-analysis
-added. Even when no data are missing, it can be used as a
-preprocessing step in the meta-analysis of survival rates.
+In meta-analyses of survival rates, precision information may be
+missing in some studies. Excluding these studies can reduce the precision
+of pooled survival estimates. The function derives SEs from usable CIs
+and imputes missing SEs using reported aggregate information. It can
+also be used as a preprocessing step when all CIs are available.
 
-For studies with missing \code{LCL}, \code{UCL}, \code{nt}, \code{ne}, and
-\code{p}, the SE cannot be calculated and \code{NA} is returned.
-In such cases, one option is to exclude the study or impute \code{p}
-using the mean of returned \code{prt} from studies with available
-\code{LCL}, \code{UCL}, and \code{nt}.
+With the default boundary correction and an observed risk-set size, an
+estimate of 1 is reduced by \code{2 * cc / (n + nt)} and the risk-set
+size is reduced by \code{cc}. With a missing risk-set size, the estimated
+event proportion is used to obtain both values. The correction
+\code{"boundary"} is an alias for \code{"pseudo_event"}. An estimate of
+0 is replaced by 0.01 and excluded from borrowing. CIs are treated as
+unavailable at either boundary.
+
+With the default borrowing method, studies reporting a survival estimate
+and risk-set size at the same time can contribute even when their CIs
+are missing. The time-specific event proportion is the proportion of
+events among individuals who have left the risk set by that time. The
+donor weights are the initial sample sizes minus the effective risk-set
+sizes. The weighted mean is used to estimate the missing risk-set size,
+and the target study's survival estimate and effective risk-set size are
+then used to impute its SE. When all risk-set sizes are missing, use
+\code{borrow_fallback = "pr"} to allow the available overall event
+proportions to be used.
+
+The Greenwood approximation uses the risk-set factor
+\eqn{1/n_{rt} - 1/n_r}{1/nt - 1/n}. Use
+\code{\link{impute_se_surv_legacy}} to reproduce analyses using the
+original implementation, including its original summation limits.
 }
 \examples{
-library(metaSurvMissCI)
 data("metadata_chordoma")
 mets <- impute_se_surv(data = metadata_chordoma, St = "PFS5y",
-                       LCL = "PFSL5y", UCL = "PFSU5y", n = "n",
-                       nt = "n_5yPFS", ne = "ne_PFS", p = "pr_PFS")
+                      LCL = "PFSL5y", UCL = "PFSU5y", n = "n",
+                      nt = "n_5yPFS", ne = "ne_PFS", p = "pr_PFS")
+
+# A study with a missing risk-set size borrows from other studies.
+studies <- data.frame(
+  survival = c(0.80, 0.75, 1),
+  lower = NA_real_, upper = NA_real_,
+  sample_size = c(40, 40, 20),
+  at_risk = c(25, NA, 20)
+)
+estimates <- impute_se_surv(
+  studies, St = "survival", LCL = "lower", UCL = "upper",
+  n = "sample_size", nt = "at_risk"
+)
+estimates[, c("tr_St", "tr_SE", "imputed", "nt_source")]
 
 }
 \references{
-\itemize{
-  \item Maruo K, Yamaguchi Y, Ishii R, Gosho M (submitting). Meta-analysis of
-   survival rates when precision information is missing.
-}
+Maruo K, Yamaguchi Y, Ishii R, Noma H, Gosho M (2025).
+Simple imputation method for meta-analysis of survival rates when precision
+information is missing. \emph{Research Synthesis Methods}, 16(6), 937--952.
+\doi{10.1017/rsm.2025.10024}
+
+Maruo K, Yamaguchi Y, Ishii R, Noma H, Gosho M (2026).
+Refinements to precision-information imputation in meta-analysis of
+survival rates: Boundary correction and cross-study borrowing.
+arXiv:2611.33600. \url{https://arxiv.org/abs/2611.33600}
 }
 \seealso{
-The returned data frame can be analyzed using functions such as
-\code{\link[meta]{metagen}} from the \pkg{meta} package.
+\code{\link{impute_se_surv_legacy}} for the original implementation,
+\code{\link[meta]{metagen}} from the \pkg{meta} package for pooling
+\code{tr_St} and \code{tr_SE}, and \code{\link{forest_surv}} for a forest plot.
 }
