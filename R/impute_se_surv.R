@@ -1,338 +1,711 @@
-#' Impute Missing precision information for meta analysis of survival rates
+#' Impute missing precision information for meta-analysis of survival rates
 #'
-#' \code{impute_se_surv} imputes missing precision information for meta analysis
-#'  of survival rates based on the imputation method proposed by Maruo et al.
-#'  (submitting) and calculates survival rates and their SEs on the transformed
-#'  scale.
+#' \code{impute_se_surv} imputes missing standard errors (SEs) for
+#' meta-analysis of survival rates and returns the survival estimates and
+#' SEs on a common analysis scale. It extends the method of Maruo et al.
+#' (2025) with the two refinements of Maruo et al. (2026).
 #'
-#' @param data a data frame that may include \code{St}, \code{LCL},
-#'   \code{UCL}, \code{n}, \code{nt}, \code{ne}, \code{p}, and \code{methodvar}.
-#'   If \code{LCL} and \code{UCL} are missing, at least one of \code{nt},
-#'   \code{ne}, or \code{p} must be provided. Among them, \code{nt} should be
-#'   provided.
-#' @param St a character value for name of t year survival rate variable
-#'   included in \code{data}.
-#' @param LCL a character value for name of lower confidence limit for
-#'   survival rate variable included in \code{data}.
-#' @param UCL a character value for name of upper confidence limit for
-#'   survival rate variable included in \code{data}.
-#' @param n a character value for name of sample size variable included in
-#'   \code{data}.
-#' @param nt a character value for name of variable for risk set size at
-#'   time point t included in \code{data}.
-#' @param ne a character value for name of number of events variable included in
-#'   \code{data}.
-#' @param p a character value for name of proportion of event occurrence
-#'   included in \code{data}.
-#' @param method a character value specifying the estimation method for
-#'   confidence interval. Choose from "plain", "log", and "log-log".
-#'   Default is "log-log".
-#' @param methodvar a character value for name of variable specifying the
-#'   estimation method for confidence interval for each row in \code{data}.
-#'   This variable is a character variable which can take the values  "plain",
-#'   "log", or "log-log". If there are studies for which CIs are not missing and
-#'   the estimation method is known, it may be specified. Default is
-#'   \code{NULL}.If not identified, one of the three estimation methods above is
-#'   automatically selected based on the symmetry of the CI of the transformed
-#'   measure.
-#' @param symmety_lim a numeric value for the threshold for the symmetry of the
-#'   confidence interval, defined as the absolute value of the ratio of the
-#'   distances from both confidence limits to the point estimate minus 1,
-#'   on the selected transformed scale. If the symmetry exceeds this threshold,
-#'   the confidence interval estimation method is not considered to be “plain,”
-#'   “log,” or “log-log” and is replaced with \code{NA}.
-#'   The default is 0.1.
-#' @param percent_scale a logical value (TRUE or FALSE).
-#'   If TRUE, St, LCL, UCL, and p are provided as percentages (0–100%).
-#'   If FALSE, they are provided as proportions (0–1). The default is FALSE.
+#' @param data A data frame with one row per study at the same evaluation time.
+#'   The columns named by \code{St}, \code{LCL}, \code{UCL}, and \code{n}
+#'   must be present. Use \code{NA} for unavailable values.
+#' @param St Name of the column containing Kaplan--Meier survival estimates
+#'   at the evaluation time.
+#' @param LCL Name of the column containing the lower limits of the reported
+#'   95\% confidence intervals (CIs).
+#' @param UCL Name of the column containing the upper limits of the reported
+#'   95\% CIs.
+#' @param n Name of the column containing initial sample sizes.
+#' @param nt Name of the column containing risk-set sizes at the evaluation
+#'   time. The default is \code{NULL}.
+#' @param ne Name of the column containing total event counts over follow-up.
+#'   The default is \code{NULL}.
+#' @param p Name of the column containing overall event proportions over
+#'   follow-up. The default is \code{NULL}. For studies without a reported
+#'   proportion, the function uses \code{ne / n} when available.
+#' @param method Scale of the returned survival estimates and SEs. Choose
+#'   \code{"plain"}, \code{"log"}, or \code{"log-log"} (default).
+#' @param methodvar Name of a column giving the scale used to calculate the
+#'   reported CI for each study. Valid values are \code{"plain"}, \code{"log"},
+#'   and \code{"log-log"}. When a CI scale is unavailable, including when
+#'   \code{methodvar = NULL} (default), it is identified from the symmetry of
+#'   the CI on the candidate scales.
+#' @param symmety_lim Maximum accepted CI asymmetry when inferring its scale,
+#'   measured as the absolute difference between 1 and the ratio of the two
+#'   distances from the estimate to the confidence limits. The default is 0.1.
+#' @param percent_scale Logical. If \code{TRUE}, \code{St}, \code{LCL},
+#'   \code{UCL}, and \code{p} are supplied as percentages (0--100).
+#'   The default is \code{FALSE}, for proportions (0--1).
+#' @param nt_method Method for estimating a missing risk-set size when an SE
+#'   cannot be obtained from the CI. \code{"borrow"} (default) uses a weighted
+#'   mean of time-specific event proportions from other studies.
+#'   \code{"pr"} uses the study's overall event proportion.
+#' @param boundary_method Method for handling a survival estimate of 1.
+#'   \code{"pseudo_event"} (default) uses a fractional pseudo-event.
+#'   \code{"fixed"} replaces the estimate with \code{fixed_surv}.
+#' @param fixed_surv Survival probability in (0, 1) used with
+#'   \code{boundary_method = "fixed"}. The default is 0.99.
+#' @param cc Positive number of pseudo-events for
+#'   \code{boundary_method = "pseudo_event"}. The default is 0.5.
+#' @param borrow_fallback Action when \code{nt_method = "borrow"} and no
+#'   usable donors are available. \code{"none"} (default) leaves the SE
+#'   missing. \code{"pr"} uses the study's overall event proportion if
+#'   available.
+#' @param warn Logical. The default, \code{TRUE}, enables warnings about
+#'   missing survival probabilities, observed empty risk sets, and boundary
+#'   estimates.
 #'
-#' @details In meta-analyses of survival rates, precision information (i.e.,
-#' confidence interval) may be missing in some studies. Excluding studies
-#' with missing precision information may reduce the precision and accuracy
-#' of survival rate estimators in meta-analyses significantly.
-#' This function imputes precision information using information commonly
-#' available from study literature, such as sample size, number of events,
-#' and risk set size at a time point of interest.
-#' It then returns a data frame with the variables necessary for meta-analysis
-#' added. Even when no data are missing, it can be used as a
-#' preprocessing step in the meta-analysis of survival rates.
+#' @details In meta-analyses of survival rates, precision information may be
+#' missing in some studies. Excluding these studies can reduce the precision
+#' of pooled survival estimates. The function derives SEs from usable CIs
+#' and imputes missing SEs using reported aggregate information. It can
+#' also be used as a preprocessing step when all CIs are available.
 #'
-#' For studies with missing \code{LCL}, \code{UCL}, \code{nt}, \code{ne}, and
-#' \code{p}, the SE cannot be calculated and \code{NA} is returned.
-#' In such cases, one option is to exclude the study or impute \code{p}
-#' using the mean of returned \code{prt} from studies with available
-#' \code{LCL}, \code{UCL}, and \code{nt}.
+#' With the default boundary correction and an observed risk-set size, an
+#' estimate of 1 is reduced by \code{2 * cc / (n + nt)} and the risk-set
+#' size is reduced by \code{cc}. With a missing risk-set size, the estimated
+#' event proportion is used to obtain both values. The correction
+#' \code{"boundary"} is an alias for \code{"pseudo_event"}. An estimate of
+#' 0 is replaced by 0.01 and excluded from borrowing. CIs are treated as
+#' unavailable at either boundary.
 #'
-#' @return a data frame with the following variables added to the input
-#' data frame (\code{data}). These variables are used in a meta analysis.
-#' Transformed scale is chosen with a \code{method} argument.
+#' With the default borrowing method, studies reporting a survival estimate
+#' and risk-set size at the same time can contribute even when their CIs
+#' are missing. The time-specific event proportion is the proportion of
+#' events among individuals who have left the risk set by that time. The
+#' donor weights are the initial sample sizes minus the effective risk-set
+#' sizes. The weighted mean is used to estimate the missing risk-set size,
+#' and the target study's survival estimate and effective risk-set size are
+#' then used to impute its SE. When all risk-set sizes are missing, use
+#' \code{borrow_fallback = "pr"} to allow the available overall event
+#' proportions to be used.
+#'
+#' The Greenwood approximation uses the risk-set factor
+#' \eqn{1/n_{rt} - 1/n_r}{1/nt - 1/n}. Use
+#' \code{\link{impute_se_surv_legacy}} to reproduce analyses using the
+#' original implementation, including its original summation limits.
+#'
+#' @return The input data frame with the following additional variables.
+#' Rows with missing survival estimates or observed empty risk sets have
+#' missing analysis quantities.
 #' \describe{
-#'   \item{\code{tr_St}}{survival rate on the transformed scale.}
-#'   \item{\code{tr_SE}}{SE of survival rate on the transformed scale.}
-#'   \item{\code{prt}}{parameter used for imputation. For detail, see Maruo
-#'   et al. (submitting)}
-#'   \item{\code{imputed}}{1: imputed, 0: not imputed.}
+#'   \item{\code{tr_St}}{Survival rate on the scale selected by \code{method}.}
+#'   \item{\code{tr_SE}}{SE on the same scale.}
+#'   \item{\code{prt}}{Time-specific event proportion estimated for the study.}
+#'   \item{\code{imputed}}{\code{1} if SE imputation was attempted,
+#'     including when the SE remains missing, \code{0} if the SE was derived
+#'     from a CI, and \code{NA} for excluded rows.}
+#'   \item{\code{St_used}, \code{nt_used}}{Survival probability and risk-set
+#'     size after any correction or estimation.}
+#'   \item{\code{prt_source}, \code{nt_source}}{Sources of the information used
+#'     to estimate the time-specific event proportion and risk-set size.}
+#'   \item{\code{prt_borrow}, \code{borrow_weight_sum}}{Weighted donor mean
+#'     and sum of donor weights.}
+#'   \item{\code{n_borrow_source}, \code{n_borrow_source_nt},
+#'     \code{n_borrow_source_ci}}{Number of donors overall, from survival and
+#'     risk-set size, and from CIs, respectively. For included rows,
+#'     \code{n_borrow_source_ci} is 0 because every donor value is estimated
+#'     from survival and risk-set size.}
+#'   \item{\code{borrow_fallback}, \code{boundary_corrected}}{Indicators that
+#'     fallback to the overall event proportion was selected and that the
+#'     input survival probability was 0 or 1, respectively.}
 #' }
 #'
-#' @references \itemize{
-#'   \item Maruo K, Yamaguchi Y, Ishii R, Gosho M (submitting). Meta-analysis of
-#'    survival rates when precision information is missing.
-#' }
+#' @references
+#' Maruo K, Yamaguchi Y, Ishii R, Noma H, Gosho M (2025).
+#' Simple imputation method for meta-analysis of survival rates when precision
+#' information is missing. \emph{Research Synthesis Methods}, 16(6), 937--952.
+#' \doi{10.1017/rsm.2025.10024}
+#'
+#' Maruo K, Yamaguchi Y, Ishii R, Noma H, Gosho M (2026).
+#' Refinements to precision-information imputation in meta-analysis of
+#' survival rates: Boundary correction and cross-study borrowing.
+#' arXiv:2611.33600. \url{https://arxiv.org/abs/2611.33600}
 #'
 #' @seealso
-#' The returned data frame can be analyzed using functions such as
-#' \code{\link[meta]{metagen}} from the \pkg{meta} package.
+#' \code{\link{impute_se_surv_legacy}} for the original implementation,
+#' \code{\link[meta]{metagen}} from the \pkg{meta} package for pooling
+#' \code{tr_St} and \code{tr_SE}, and \code{\link{forest_surv}} for a forest plot.
 #'
 #' @examples
-#' library(metaSurvMissCI)
 #' data("metadata_chordoma")
 #' mets <- impute_se_surv(data = metadata_chordoma, St = "PFS5y",
-#'                        LCL = "PFSL5y", UCL = "PFSU5y", n = "n",
-#'                        nt = "n_5yPFS", ne = "ne_PFS", p = "pr_PFS")
+#'                       LCL = "PFSL5y", UCL = "PFSU5y", n = "n",
+#'                       nt = "n_5yPFS", ne = "ne_PFS", p = "pr_PFS")
 #'
-#' @importFrom stats qnorm
+#' # A study with a missing risk-set size borrows from other studies.
+#' studies <- data.frame(
+#'   survival = c(0.80, 0.75, 1),
+#'   lower = NA_real_, upper = NA_real_,
+#'   sample_size = c(40, 40, 20),
+#'   at_risk = c(25, NA, 20)
+#' )
+#' estimates <- impute_se_surv(
+#'   studies, St = "survival", LCL = "lower", UCL = "upper",
+#'   n = "sample_size", nt = "at_risk"
+#' )
+#' estimates[, c("tr_St", "tr_SE", "imputed", "nt_source")]
 #'
 #' @export
 
-impute_se_surv <- function(data, St, LCL, UCL, n, nt = NULL, ne = NULL,
-                           p = NULL, method = "log-log", methodvar = NULL,
-                           symmety_lim = 0.1, percent_scale = FALSE){
-  if (!is.data.frame(data)){
-    stop("data must be data.frame.")
+impute_se_surv <- function(
+  data,
+  St,
+  LCL,
+  UCL,
+  n,
+  nt = NULL,
+  ne = NULL,
+  p = NULL,
+  method = "log-log",
+  methodvar = NULL,
+  symmety_lim = 0.1,
+  percent_scale = FALSE,
+  nt_method = "borrow",
+  boundary_method = "pseudo_event",
+  fixed_surv = 0.99,
+  cc = 0.5,
+  borrow_fallback = "none",
+  warn = TRUE
+) {
+  nt_method <- match.arg(nt_method, c("pr", "borrow"))
+  boundary_method <- match.arg(
+    boundary_method,
+    c("fixed", "pseudo_event", "boundary")
+  )
+  if (boundary_method == "boundary") {
+    boundary_method <- "pseudo_event"
+  }
+  borrow_fallback <- match.arg(borrow_fallback, c("none", "pr"))
+
+  if (!is.data.frame(data)) {
+    stop("data must be a data frame.")
   }
   data <- as.data.frame(data)
-  notna <- !is.na(data[, St])
-  nan <- nrow(data) - sum(notna)
-  if (nan > 0) {
-    warning(paste("St for", nan, "studies are missing. These are not imputed.")
+  columns <- c(St, LCL, UCL, n, nt, ne, p, methodvar)
+  unknown <- setdiff(columns, names(data))
+  if (length(unknown) > 0L) {
+    stop("Columns not found in data: ", paste(unknown, collapse = ", "))
+  }
+
+  ci_methods <- c("log-log", "log", "plain")
+  if (!(method %in% ci_methods)) {
+    stop('method must be selected from c("log-log", "log", "plain").')
+  }
+  if (!is.numeric(cc) || length(cc) != 1L || !is.finite(cc) || cc <= 0) {
+    stop("cc must be a single positive numeric value.")
+  }
+  if (
+    !is.numeric(fixed_surv) || length(fixed_surv) != 1L ||
+      !is.finite(fixed_surv) || fixed_surv <= 0 || fixed_surv >= 1
+  ) {
+    stop("fixed_surv must be strictly between 0 and 1.")
+  }
+
+  missing_surv <- is.na(data[[St]])
+  empty_risk_set <- rep(FALSE, nrow(data))
+  if (!is.null(nt)) {
+    empty_risk_set <- data[[nt]] %in% 0
+  }
+  included_rows <- which(!missing_surv & !empty_risk_set)
+  n_studies <- length(included_rows)
+
+  # Set up analysis columns even when all studies are excluded.
+  out <- data
+  missing_numeric <- rep(NA_real_, nrow(data))
+  missing_integer <- rep(NA_integer_, nrow(data))
+  missing_character <- rep(NA_character_, nrow(data))
+  out$St_used <- missing_numeric
+  out$tr_St <- missing_numeric
+  out$tr_SE <- missing_numeric
+  out$prt <- missing_numeric
+  out$imputed <- missing_integer
+  out$nt_used <- missing_numeric
+  out$prt_source <- missing_character
+  out$nt_source <- missing_character
+  out$prt_borrow <- missing_numeric
+  out$n_borrow_source <- missing_integer
+  out$n_borrow_source_ci <- missing_integer
+  out$n_borrow_source_nt <- missing_integer
+  out$borrow_weight_sum <- missing_numeric
+  out$borrow_fallback <- missing_integer
+  out$boundary_corrected <- missing_integer
+
+  if (warn && any(missing_surv)) {
+    warning(
+      "Missing survival probabilities in ", sum(missing_surv), " studies."
     )
   }
-  R0 <- sum(notna)
-  Sta <- data[notna, St]
-  LCLa <- data[notna, LCL]
-  UCLa <- data[notna, UCL]
-  na <- data[notna, n]
-  if (sum(is.na(UCLa)) != 0 & is.null(nt) & is.null(p) & is.null(ne)){
-    stop("If there are missing measurements in the LCL and UCL, then nt,
-         ne or p must be specified.")
+  if (warn && any(empty_risk_set & !missing_surv)) {
+    warning(
+      "Empty risk sets in ", sum(empty_risk_set & !missing_surv), " studies."
+    )
   }
+  if (n_studies == 0L) {
+    return(out)
+  }
+
+  survival_raw <- as.numeric(data[included_rows, St])
+  survival <- survival_raw
+  ci_lower <- as.numeric(data[included_rows, LCL])
+  ci_upper <- as.numeric(data[included_rows, UCL])
+  sample_size <- as.numeric(data[included_rows, n])
+
+  risk_set <- if (is.null(nt)) {
+    rep(NA_real_, n_studies)
+  } else {
+    as.numeric(data[included_rows, nt])
+  }
+  event_count <- if (is.null(ne)) {
+    rep(NA_real_, n_studies)
+  } else {
+    as.numeric(data[included_rows, ne])
+  }
+  p_r <- if (is.null(p)) {
+    rep(NA_real_, n_studies)
+  } else {
+    as.numeric(data[included_rows, p])
+  }
+
   if (percent_scale) {
-    Sta <- Sta / 100
-    LCLa <- LCLa / 100
-    UCLa <- UCLa / 100
+    survival_raw <- survival_raw / 100
+    survival <- survival / 100
+    ci_lower <- ci_lower / 100
+    ci_upper <- ci_upper / 100
+    p_r <- p_r / 100
   }
-  if (is.null(nt)) {
-    nta <- numeric(R0) * NA
+
+  # Derive missing overall event proportions from available event counts.
+  missing_p_r <- is.na(p_r) & !is.na(event_count) &
+    !is.na(sample_size) & sample_size > 0
+  p_r[missing_p_r] <- event_count[missing_p_r] / sample_size[missing_p_r]
+
+  if (any(survival < 0 | survival > 1, na.rm = TRUE)) {
+    stop("St must be in [0, 1].")
+  }
+  if (any(ci_lower < 0 | ci_lower > 1, na.rm = TRUE)) {
+    stop("LCL must be in [0, 1].")
+  }
+  if (any(ci_upper < 0 | ci_upper > 1, na.rm = TRUE)) {
+    stop("UCL must be in [0, 1].")
+  }
+  if (any(p_r < 0 | p_r > 1, na.rm = TRUE)) {
+    stop("p must be in [0, 1].")
+  }
+  if (any(event_count > sample_size, na.rm = TRUE)) {
+    stop("ne must be <= n.")
+  }
+  if (any(risk_set > sample_size, na.rm = TRUE)) {
+    stop("nt must be <= n.")
+  }
+
+  is_one <- !is.na(survival_raw) & survival_raw == 1
+  is_zero <- !is.na(survival_raw) & survival_raw == 0
+  boundary <- is_one | is_zero
+
+  # Holding the censoring count fixed, c pseudo-events give
+  # n_tilde = n_t - c and S_tilde = 1 - 2c / (n + n_t).
+  # If n_t is missing, apply the correction after selecting p_r or p_rt.
+  if (any(is_one)) {
+    if (boundary_method == "pseudo_event") {
+      if (any(is.na(sample_size[is_one])) || any(sample_size[is_one] <= cc)) {
+        stop("A valid n is required for boundary correction when St == 1.")
+      }
+
+      observed_boundary <- is_one & is.finite(risk_set)
+      if (any(observed_boundary)) {
+        initial_risk_set <- risk_set[observed_boundary]
+        survival[observed_boundary] <- 1 -
+          2 * cc / (sample_size[observed_boundary] + initial_risk_set)
+        risk_set[observed_boundary] <- initial_risk_set - cc
+      }
+    } else {
+      survival[is_one] <- fixed_surv
+      full_risk_set <- is_one & !is.na(risk_set) &
+        abs(risk_set - sample_size) < sqrt(.Machine$double.eps)
+      risk_set[full_risk_set] <- sample_size[full_risk_set] - 1
+    }
+
+    ci_lower[is_one] <- NA_real_
+    ci_upper[is_one] <- NA_real_
+    if (warn) {
+      warning(
+        "Applying the selected boundary method to ", sum(is_one),
+        " studies with survival probability 1."
+      )
+    }
+  }
+
+  # Use the fixed 0.01 replacement at the lower boundary.
+  if (any(is_zero)) {
+    survival[is_zero] <- 0.01
+    ci_lower[is_zero] <- NA_real_
+    ci_upper[is_zero] <- NA_real_
+    if (warn) {
+      warning(paste("St for", sum(is_zero), "studies are 0; replaced by 0.01."))
+    }
+  }
+
+  ci_scale <- if (is.null(methodvar)) {
+    rep(NA_character_, n_studies)
   } else {
-    nta <- data[notna, nt]
-  }
-  if (!is.null(ne)) {
-    nea <- data[notna, ne]
-    if (is.null(p)) {
-      pa <- nea / na
-    }
-  }
-  if (is.null(ne)){
-    nea <- numeric(R0) * NA
-    if (is.null(p)) {
-      pa <- nea
-    }
-  }
-  if (!is.null(p)) {
-    pa <- data[notna, p]
-    if (percent_scale) {
-      pa <- pa / 100
-    }
-  }
-  est <- c()
-  Sta0n <- sum(Sta == 0, na.rm = TRUE)
-  Sta1n <- sum(Sta == 1, na.rm = TRUE)
-  if (Sta1n > 0) {
-    warning(paste("St for", Sta1n,
-                  "studies are 1 (100%), so they are replaced by 0.99.
-                  Performance with respect to this replacement is not ensured.")
-    )
-  }
-  if (Sta0n > 0) {
-    warning(paste("St for", Sta0n,
-                  "studies are 0, so they are replaced by 0.01.
-                  Performance with respect to this replacement is not ensured.")
-    )
-  }
-  Sta[Sta == 1] <- 0.99
-  UCLa[Sta == 1] <- NA
-  LCLa[Sta == 1] <- NA
-  if (sum(Sta > 1 & Sta < 0) > 0) {
-    stop("St (or St/100) must be in [0, 1].")
-  }
-  if (sum(LCLa > 1 & LCLa < 0, na.rm = TRUE) > 0) {
-    stop("LCL (or LCL/100) must be in [0, 1].")
-  }
-  if (sum(UCLa > 1 & UCLa < 0, na.rm = TRUE) > 0) {
-    stop("UCL (or UCL/100) must be in [0, 1].")
-  }
-  if (sum(pa > 1 & pa < 0, na.rm = TRUE) > 0) {
-    stop("p (or p/100) must be in [0, 1].")
-  }
-  if (sum(nea > na, na.rm = TRUE) > 0) {
-    stop("ne must be less than or equal to n")
-  }
-  if (sum(nta > na, na.rm = TRUE) > 0) {
-    stop("nt must be less than or equal to n")
+    as.character(data[included_rows, methodvar])
   }
 
-  notna2 <- !(is.na(LCLa) & is.na(nta) & is.na(pa))
-  R <- sum(notna2)
-  Sta <- Sta[notna2]
-  LCLa <- LCLa[notna2]
-  UCLa <- UCLa[notna2]
-  na <- na[notna2]
-  nea <- nea[notna2]
-  nta <- nta[notna2]
-  pa <- pa[notna2]
+  # The closed form of the Greenwood sum also allows fractional risk sets.
+  .GreenwoodFactor <- function(n_rt, n_r) {
+    if (
+      !is.finite(n_rt) || !is.finite(n_r) ||
+        n_rt <= 1 || n_r <= 1 || n_rt >= n_r
+    ) {
+      return(NA_real_)
+    }
+    risk_set_factor <- 1 / n_rt - 1 / n_r
+    if (!is.finite(risk_set_factor) || risk_set_factor <= 0) {
+      return(NA_real_)
+    }
+    return(risk_set_factor)
+  }
 
-  if (R0 - R > 0) {
-    warning(paste("All of UCL, LCL, nt, ne, and p are missing in the",
-                  R0 - R, "studies, so these are not imputed.")
+  # Equation (7) estimates the time-specific event proportion.
+  .EstimatePrt <- function(s_rt, n_rt, n_r) {
+    if (
+      !is.finite(s_rt) || !is.finite(n_rt) || !is.finite(n_r) ||
+        n_rt <= 0 || n_rt >= n_r
+    ) {
+      return(NA_real_)
+    }
+    denominator <- (n_r - n_rt) * (1 + s_rt)
+    if (!is.finite(denominator) || denominator <= 0) {
+      return(NA_real_)
+    }
+    p_rt <- (n_r + n_rt) * (1 - s_rt) / denominator
+    if (!is.finite(p_rt)) {
+      return(NA_real_)
+    }
+    return(p_rt)
+  }
+
+  # Equation (8) estimates the risk-set size from the event proportion.
+  .EstimateNt <- function(s_rt, p_rt, n_r) {
+    if (!is.finite(s_rt) || !is.finite(p_rt) || !is.finite(n_r)) {
+      return(NA_real_)
+    }
+    denominator <- (p_rt - 1) * s_rt + p_rt + 1
+    if (
+      !is.finite(denominator) || abs(denominator) < sqrt(.Machine$double.eps)
+    ) {
+      return(NA_real_)
+    }
+    n_rt <- n_r * ((p_rt + 1) * s_rt + p_rt - 1) / denominator
+    if (!is.finite(n_rt)) {
+      return(NA_real_)
+    }
+    return(n_rt)
+  }
+
+  .ClipPrt <- function(p_rt) {
+    if (!is.finite(p_rt)) {
+      return(NA_real_)
+    }
+    if (p_rt > 1) {
+      p_rt <- 1
+    }
+    if (p_rt < 0) {
+      p_rt <- 0.01
+    }
+    return(p_rt)
+  }
+
+  .SymmetryScore <- function(s_rt, lcl, ucl) {
+    scores <- rep(Inf, 3)
+
+    # Log-log scale.
+    if (s_rt > 0 && s_rt < 1 && lcl > 0 && lcl < 1 && ucl > 0 && ucl < 1) {
+      numerator <- log(-log(lcl)) - log(-log(s_rt))
+      denominator <- log(-log(s_rt)) - log(-log(ucl))
+      if (
+        is.finite(numerator) && is.finite(denominator) && abs(denominator) > 0
+      ) {
+        scores[1] <- abs(numerator / denominator - 1)
+      }
+    }
+
+    # Log scale.
+    if (s_rt > 0 && lcl > 0 && ucl > 0) {
+      numerator <- log(ucl) - log(s_rt)
+      denominator <- log(s_rt) - log(lcl)
+      if (
+        is.finite(numerator) && is.finite(denominator) && abs(denominator) > 0
+      ) {
+        scores[2] <- abs(numerator / denominator - 1)
+      }
+    }
+
+    # Untransformed scale.
+    numerator <- ucl - s_rt
+    denominator <- s_rt - lcl
+    if (
+      is.finite(numerator) && is.finite(denominator) && abs(denominator) > 0
+    ) {
+      scores[3] <- abs(numerator / denominator - 1)
+    }
+    return(scores)
+  }
+
+  # Derive SEs from usable reported confidence intervals.
+  ci_ok <- rep(FALSE, n_studies)
+  se_ci <- rep(NA_real_, n_studies)
+  p_rt_ci <- rep(NA_real_, n_studies)
+  donor_p_rt <- rep(NA_real_, n_studies)
+
+  for (r in seq_len(n_studies)) {
+    if (boundary[r]) {
+      next
+    }
+    s_rt <- survival[r]
+    lcl <- ci_lower[r]
+    ucl <- ci_upper[r]
+    if (is.na(lcl) || is.na(ucl)) {
+      next
+    }
+
+    ci_method <- ci_scale[r]
+    if (!is.na(ci_method) && !(ci_method %in% ci_methods)) {
+      ci_method <- NA_character_
+    }
+    if (is.na(ci_method)) {
+      scores <- .SymmetryScore(s_rt, lcl, ucl)
+      best <- which.min(scores)
+      if (
+        length(best) == 1L && is.finite(scores[best]) &&
+          scores[best] <= symmety_lim
+      ) {
+        ci_method <- ci_methods[best]
+      }
+    }
+    if (is.na(ci_method)) {
+      next
+    }
+
+    z_975 <- stats::qnorm(0.975)
+    se_log <- NA_real_
+    if (ci_method == "log-log" && lcl > 0 && lcl < 1 && ucl > 0 && ucl < 1) {
+      se_log <- (log(-log(lcl)) - log(-log(ucl))) / (2 * z_975) * abs(log(s_rt))
+    }
+    if (ci_method == "log" && lcl > 0 && ucl > 0) {
+      se_log <- (log(ucl) - log(lcl)) / (2 * z_975)
+    }
+    if (ci_method == "plain") {
+      se_log <- (ucl - lcl) / (2 * z_975 * s_rt)
+    }
+    if (!is.finite(se_log) || se_log < 0) {
+      next
+    }
+
+    ci_ok[r] <- TRUE
+    ci_scale[r] <- ci_method
+
+    if (method == "log-log") {
+      se_ci[r] <- se_log / abs(log(s_rt))
+    }
+    if (method == "log") {
+      se_ci[r] <- se_log
+    }
+    if (method == "plain") {
+      se_ci[r] <- se_log * s_rt
+    }
+
+    greenwood_factor <- .GreenwoodFactor(risk_set[r], sample_size[r])
+    if (is.finite(greenwood_factor)) {
+      p_rt_ci[r] <- .ClipPrt(se_log^2 / greenwood_factor)
+    }
+  }
+
+  # An observed risk set provides donor information even without a CI.
+  # Use an effective donor risk-set size of at least 2.
+  donor_risk_set <- risk_set
+  small_risk_set <- is.finite(donor_risk_set) & donor_risk_set < 2
+  donor_risk_set[small_risk_set] <- 2
+
+  for (r in seq_len(n_studies)) {
+    if (is_zero[r]) {
+      next
+    }
+    donor_p_rt[r] <- .ClipPrt(
+      .EstimatePrt(survival[r], donor_risk_set[r], sample_size[r])
     )
   }
 
-  imputed <- numeric(R)
-  if (is.null(methodvar)) {
-    methoda <- numeric(R) * NA
+  # Weight each donor by the denominator of its time-specific proportion.
+  borrow_weights <- sample_size - donor_risk_set
+  usable_donor <- is.finite(donor_p_rt) & is.finite(borrow_weights) &
+    borrow_weights > 0
+
+  p_rt_borrow <- if (any(usable_donor)) {
+    stats::weighted.mean(
+      donor_p_rt[usable_donor],
+      w = borrow_weights[usable_donor]
+    )
   } else {
-    methoda <- data[, methodvar]
+    NA_real_
   }
-  method_lst <- c("log-log", "log", "plain")
-  if (!(method %in% method_lst)) {
-    stop('method must be selected from c("log-log", "log", "plain")')
-  }
-  if (method == "log-log") {
-    Sta_t <- log(-log(Sta))
-  }
-  if (method == "log") {
-    Sta_t <- log(Sta)
-  }
-  if (method == "plain"){
-    Sta_t <- Sta
-  }
-  prta <- numeric(R)
-  for (r in 1:R){
-    Srt <- Sta[r]
-    UCLr <- UCLa[r]
-    LCLr <- LCLa[r]
-    nr <- na[r]
-    nre <- nea[r]
-    nrt <- nta[r]
-    pr <- pa[r]
-    Srt_t <- Sta_t[r]
-    methodr <- methoda[r]
+  p_rt_borrow <- .ClipPrt(p_rt_borrow)
+  n_donors <- sum(usable_donor)
+  borrow_weight_sum <- sum(borrow_weights[usable_donor])
 
-    if (!is.na(LCLr) & !is.na(UCLr)) {
-      if (!is.na(methodr)) {
-        if (!(methodr %in% method_lst)) {
-          warning('method must be selected from c("log-log", "log", "plain")
-                  method is replaced by NA.')
-          methodr <- NA
-        }
+  transformed_survival <- rep(NA_real_, n_studies)
+  transformed_se <- rep(NA_real_, n_studies)
+  p_rt_used <- rep(NA_real_, n_studies)
+  imputed <- rep(NA_integer_, n_studies)
+  nt_used <- risk_set
+  survival_used <- survival
+  prt_source <- rep(NA_character_, n_studies)
+  nt_source <- ifelse(is.na(risk_set), NA_character_, "observed")
+  fallback_used <- rep(0L, n_studies)
+
+  for (r in seq_len(n_studies)) {
+    s_rt <- survival[r]
+    n_r <- sample_size[r]
+    n_rt <- risk_set[r]
+
+    # Use the SE derived from the reported CI if one was obtained.
+    if (ci_ok[r]) {
+      if (method == "log-log") {
+        transformed_survival[r] <- log(-log(s_rt))
       }
-      if (is.na(methodr)) {
-        method_j1 <- abs(c((log(-log(LCLr)) - log(-log(Srt))) /
-                             (log(-log(Srt)) - log(-log(UCLr))),
-                           (log(UCLr) - log(Srt)) / (log(Srt) - log(LCLr)),
-                           (UCLr - Srt) / (Srt - LCLr)) - 1)
-        methodr <- method_lst[which.min(method_j1)]
-        if (min(method_j1) > symmety_lim) {
-          methodr <- NA
-        }
+      if (method == "log") {
+        transformed_survival[r] <- log(s_rt)
       }
-      if (!is.na(methodr)){
-        if (methodr == "log-log") {
-          eta_sqrt <- (log(-log(LCLr)) - log(-log(UCLr)))/(2 * qnorm(0.975)) *
-            abs(log(Srt))
-        }
-        if (methodr == "log") {
-          eta_sqrt <- (log(UCLr) - log(LCLr))/(2 * qnorm(0.975))
-        }
-        if (methodr == "plain") {
-          eta_sqrt <- (UCLr - LCLr)/(2 * qnorm(0.975) *
-                                       Srt)
-        }
-        methoda[r] <- methodr
+      if (method == "plain") {
+        transformed_survival[r] <- s_rt
       }
-      if (is.na(methodr)) {
-        LCLr <- NA
-        UCLr <- NA
-        SEr <- NA
+      transformed_se[r] <- se_ci[r]
+      imputed[r] <- 0L
+      if (is.finite(p_rt_ci[r])) {
+        p_rt_used[r] <- p_rt_ci[r]
+        prt_source[r] <- "CI+nt"
+      }
+      next
+    }
+
+    imputed[r] <- 1L
+    if (!is.finite(n_r)) {
+      next
+    }
+
+    # Select an event proportion for a missing risk-set size.
+    p_for_risk_set <- NA_real_
+    risk_set_source <- NA_character_
+    if (!is.finite(n_rt)) {
+      if (nt_method == "pr") {
+        if (is.finite(p_r[r])) {
+          p_for_risk_set <- p_r[r]
+          risk_set_source <- "pr"
+        }
       } else {
-        if (method == "log-log"){
-          SEr <- eta_sqrt / abs(log(Srt))
-        }
-        if (method == "log"){
-          SEr <- eta_sqrt
-        }
-        if (method == "plain") {
-          SEr <- eta_sqrt * Srt
-        }
-        if (!is.na(nrt)){
-          prt <- eta_sqrt ^ 2 /
-            sum(1 / (nrt:(nr - 1)) * 1 / ((nrt - 1):(nr - 2)))
-          prta[r] <- prt
+        if (is.finite(p_rt_borrow)) {
+          p_for_risk_set <- p_rt_borrow
+          risk_set_source <- "borrowed"
+        } else if (borrow_fallback == "pr" && is.finite(p_r[r])) {
+          p_for_risk_set <- p_r[r]
+          risk_set_source <- "pr_fallback"
+          fallback_used[r] <- 1L
         }
       }
-    }
 
-    if ((is.na(LCLr) | is.na(UCLr))){
-      imputed[r] <- 1
-      if (is.na(nr)){
-        stop("n must be given when LCL or UCL are not given.")
-      }
-      if (is.na(nrt)){
-        if (is.na(nre) & is.na(pr)){
-          warning(paste0("All of ne, p, LCL, UCL, and nt are not given or
-          SE cannot be calculated from LCL and UCL for ", r, "th row.
-                         NA is imputed for SE" ))
-        } else {
-          if (!is.na(nre)) {
-            pr <- nre / nr
+      if (is.finite(p_for_risk_set)) {
+        if (is_one[r] && boundary_method == "pseudo_event") {
+          # From p = c / (n - n_tilde), obtain n_tilde and substitute it
+          # into the life-table expression for S_tilde.
+          if (p_for_risk_set > 0) {
+            n_rt <- n_r - cc / p_for_risk_set
+            survival_denominator <- 2 * n_r + cc - cc / p_for_risk_set
+            if (is.finite(survival_denominator) && survival_denominator > 0) {
+              s_rt <- 1 - 2 * cc / survival_denominator
+            } else {
+              s_rt <- NA_real_
+            }
           }
-          nrt <- nr * ((pr + 1) * Srt + pr - 1)/((pr - 1) * Srt + pr + 1)
+        } else {
+          n_rt <- .EstimateNt(s_rt, p_for_risk_set, n_r)
         }
-      }
-      if (is.na(nrt)){
-        prt <- NA
-        SEr <- NA
-        prta[r] <- NA
-      } else {
-        nrt <- max(c(2, nrt))
-        nrt <- min(c(nrt, nr - 1))
-        prt <- ((nr + nrt) * Srt - nrt - nr) / ((nrt - nr) * Srt + nrt - nr)
-        prt[prt > 1] <- 1
-        prt[prt < 0] <- 0.01
-        prta[r] <- prt
-
-        eta <- sum(1 / (nrt:(nr - 1)) * 1 / ((nrt - 1):(nr - 2))) * prt
-        if (method == "log-log"){
-          SEr <- sqrt(eta) / abs(log(Srt))
-        }
-        if (method == "log"){
-          SEr <- sqrt(eta)
-        }
-        if (method == "plain") {
-          SEr <- sqrt(eta) * Srt
-        }
+        nt_source[r] <- risk_set_source
       }
     }
-    est <- rbind(est, t(c(Srt_t, SEr)))
+
+    if (!is.finite(s_rt) || s_rt <= 0 || s_rt >= 1 || !is.finite(n_rt)) {
+      next
+    }
+
+    upper_nt <- n_r - 1
+    if (is_one[r] && boundary_method == "pseudo_event") {
+      upper_nt <- n_r - cc
+    }
+    n_rt <- max(2, n_rt)
+    n_rt <- min(upper_nt, n_rt)
+    nt_used[r] <- n_rt
+    survival_used[r] <- s_rt
+
+    if (method == "log-log") {
+      transformed_survival[r] <- log(-log(s_rt))
+    }
+    if (method == "log") {
+      transformed_survival[r] <- log(s_rt)
+    }
+    if (method == "plain") {
+      transformed_survival[r] <- s_rt
+    }
+
+    # Recompute the time-specific proportion using the effective risk set.
+    p_rt <- .ClipPrt(.EstimatePrt(s_rt, n_rt, n_r))
+    greenwood_factor <- .GreenwoodFactor(n_rt, n_r)
+    if (!is.finite(p_rt) || !is.finite(greenwood_factor)) {
+      next
+    }
+
+    eta <- greenwood_factor * p_rt
+    if (!is.finite(eta) || eta < 0) {
+      next
+    }
+
+    if (method == "log-log") {
+      transformed_se[r] <- sqrt(eta) / abs(log(s_rt))
+    }
+    if (method == "log") {
+      transformed_se[r] <- sqrt(eta)
+    }
+    if (method == "plain") {
+      transformed_se[r] <- sqrt(eta) * s_rt
+    }
+
+    p_rt_used[r] <- p_rt
+    if (is.na(prt_source[r])) {
+      if (
+        !is.na(nt_source[r]) &&
+          nt_source[r] %in% c("borrowed", "pr", "pr_fallback")
+      ) {
+        prt_source[r] <- nt_source[r]
+      } else {
+        prt_source[r] <- "St+nt"
+      }
+    }
   }
-  data2 <- data
-  data2$tr_St <- NA
-  data2$tr_St[notna][notna2] <- est[, 1]
-  data2$tr_SE <- NA
-  data2$tr_SE[notna][notna2] <- est[, 2]
-  data2$prt <- NA
-  data2$prt[notna][notna2] <- prta
-  data2$imputed <- NA
-  data2$imputed[notna][notna2] <- imputed
-  return(data2)
+
+  out$St_used[included_rows] <- survival_used
+  out$tr_St[included_rows] <- transformed_survival
+  out$tr_SE[included_rows] <- transformed_se
+  out$prt[included_rows] <- p_rt_used
+  out$imputed[included_rows] <- imputed
+  out$nt_used[included_rows] <- nt_used
+  out$prt_source[included_rows] <- prt_source
+  out$nt_source[included_rows] <- nt_source
+  out$prt_borrow[included_rows] <- p_rt_borrow
+  out$n_borrow_source[included_rows] <- n_donors
+  out$n_borrow_source_ci[included_rows] <- 0L
+  out$n_borrow_source_nt[included_rows] <- n_donors
+  out$borrow_weight_sum[included_rows] <- borrow_weight_sum
+  out$borrow_fallback[included_rows] <- fallback_used
+  out$boundary_corrected[included_rows] <- as.integer(boundary)
+
+  return(out)
 }
