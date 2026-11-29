@@ -4,6 +4,7 @@
 # metaSurvMissCI
 
 <!-- badges: start -->
+
 <!-- badges: end -->
 
 `metaSurvMissCI` imputes missing standard errors (SEs) for meta-analysis
@@ -50,4 +51,4 @@ forest_surv(meta_imp, xlim = c(30, 100), estlab = "5-year PFS (%)",
            addrows.below.overall = 2)
 ```
 
-<img src="man/figures/README-example-1.png" width="100%" />
+<img src="man/figures/README-example-1.png" alt="" width="100%" />

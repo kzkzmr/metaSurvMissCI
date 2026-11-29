@@ -38,6 +38,11 @@
 #' added. Even when no data are missing, it can still be used as a
 #' preprocessing step in meta-analysis of survival rates.
 #'
+#' With \pkg{meta} version 9.0-0 or later, the default call uses
+#' \code{layout = "meta8"} to display survival estimates, confidence
+#' intervals, and weights on the right. Supply \code{layout} through
+#' \code{...} to select a different layout.
+#'
 #' @return a forest plot created with the \code{forest} function in the
 #'   \code{meta} package.
 #'
@@ -130,9 +135,35 @@ forest_surv <- function(metares, method = "log-log", percent = TRUE,
   } else {
     rlab <- c(estlab, "[95%CI]", "W(common)", "W(random)")
   }
-  forest(metar_f, xlim = xlim, leftcols = c("studlab", n),
-         leftlabs = c("Study                   ", "N"),
-         rightlabs = rlab,
-         digits = digits, ...)
+  plot_call <- quote(forest(
+    metar_f, xlim = xlim, leftcols = c("studlab", n),
+    leftlabs = c("Study                   ", "N"),
+    rightlabs = rlab, digits = digits, ...
+  ))
+  if (utils::packageVersion("meta") >= "9.0-0") {
+    meta_settings <- meta::settings.meta(quietly = TRUE)
+    forest_method <- utils::getS3method("forest", "meta",
+                                       envir = asNamespace("meta"))
+    plot_args <- match.call(forest_method, plot_call, envir = environment())
+    if (identical(meta_settings$layout, "meta") &&
+        is.null(meta_settings$rightcols) &&
+        !any(c("layout", "rightcols") %in% names(plot_args))) {
+      plot_call$layout <- "meta8"
+      model_args <- c("common", "random", "overall", "study.results",
+                      "fixed", "comb.fixed", "comb.random")
+      if (any(model_args %in% names(plot_args))) {
+        # Let meta label columns when the caller changes the displayed models.
+        plot_call$rightlabs <- NULL
+      } else if (metares$k > 1) {
+        show_weights <- isTRUE(metares$overall) &&
+          isTRUE(meta_settings$study.results) &&
+          !inherits(metares, "metamerge") && !any(metares$method %in% "GLMM")
+        show_common <- isTRUE(metares$common) && any(!is.na(metares$w.common))
+        show_random <- isTRUE(metares$random) && any(!is.na(metares$w.random))
+        rlab <- rlab[c(TRUE, TRUE, show_weights & c(show_common, show_random))]
+      }
+    }
+  }
+  eval(plot_call)
 
 }

@@ -65,6 +65,11 @@ and risk set size at a time point of interest.
 It then returns a data frame with the variables necessary for meta-analysis
 added. Even when no data are missing, it can still be used as a
 preprocessing step in meta-analysis of survival rates.
+
+With \pkg{meta} version 9.0-0 or later, the default call uses
+\code{layout = "meta8"} to display survival estimates, confidence
+intervals, and weights on the right. Supply \code{layout} through
+\code{...} to select a different layout.
 }
 \examples{
 library(metaSurvMissCI)

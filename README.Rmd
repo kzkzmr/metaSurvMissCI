@@ -49,7 +49,7 @@ devtools::install_github("kzkzmr/metaSurvMissCI")
 library(metaSurvMissCI)
 library(meta)
 ```
-```{r example, fig.width=10, fig.height=4}
+```{r example, fig.width=12, fig.height=4}
 data("metadata_chordoma")
 impdata <- impute_se_surv(data = metadata_chordoma, St = "PFS5y",
                           LCL = "PFSL5y", UCL = "PFSU5y", n = "n",
